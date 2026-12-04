@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Clicking a reference-count code lens now opens the references view: the server's `editor.action.showReferences` arguments are converted to VS Code types.
+
+### Build
+
+- CI now merges the upstream `next-server` branch, where the language server lives, instead of `feat/language-server`. Crate versions are aligned before the three-way `Cargo.toml` merge, so the branch's dependencies no longer have to be re-added by hand.
+- Removed patches `0001`–`0003`, which only applied to `feat/language-server`.
+
 ## [0.10.1] - 2026-11-05
 
 ### Fixed

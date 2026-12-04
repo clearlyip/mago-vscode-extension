@@ -57,7 +57,13 @@ This repository builds LSP-enabled binaries for every new upstream Mago release.
 ### Option C — Build from source
 
 ```sh
-cargo install mago --features language-server
+cargo install --git https://github.com/carthage-software/mago --branch next-server mago
+```
+
+Run it with `MAGO_EXPERIMENTAL_SERVER=1` set (the extension does this for you):
+
+```sh
+MAGO_EXPERIMENTAL_SERVER=1 mago language-server
 ```
 
 ## Installation
@@ -112,7 +118,7 @@ If another Mago-related extension is active (e.g. `Michael4d45.mago-vscode` or `
 Ensure `mago` is on your `PATH`, or set `mago.executablePath` to the full path of the binary. Verify it was built with LSP support:
 
 ```sh
-mago-lsp language-server --help
+MAGO_EXPERIMENTAL_SERVER=1 mago-lsp language-server --help
 ```
 
 If the subcommand is missing, reinstall with `composer require clearlyip/mago-lsp`.

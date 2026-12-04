@@ -10,7 +10,9 @@ import {
     type ErrorHandlerResult,
     LanguageClient,
     type LanguageClientOptions,
+    type Location,
     type Message,
+    type Position,
     RevealOutputChannelOn,
     type ServerOptions,
 } from 'vscode-languageclient/node';
@@ -65,6 +67,29 @@ function resolveMagoPath(configured: string, workspacePath: string): string {
     }
 
     return configured;
+}
+
+/**
+ * The server's reference code lenses invoke VS Code's `editor.action.showReferences`, which only
+ * accepts `vscode` class instances. The language client passes command arguments through as the raw
+ * LSP JSON, so they have to be converted here.
+ */
+function convertShowReferencesLens(client: LanguageClient, lens: vscode.CodeLens): vscode.CodeLens {
+    const command = lens.command;
+    if (command?.command !== 'editor.action.showReferences' || command.arguments?.length !== 3) {
+        return lens;
+    }
+    const [uri, position, locations] = command.arguments as [string, Position, Location[]];
+    const converter = client.protocol2CodeConverter;
+    lens.command = {
+        ...command,
+        arguments: [
+            converter.asUri(uri),
+            converter.asPosition(position),
+            locations.map((location) => converter.asLocation(location)),
+        ],
+    };
+    return lens;
 }
 
 function isMagoExecutable(execPath: string): boolean {
@@ -358,6 +383,14 @@ export class LanguageServer {
                 configPath: config.get<string>('configPath') || undefined,
             },
             middleware: {
+                provideCodeLenses: async (document, token, next) => {
+                    const lenses = await next(document, token);
+                    return lenses?.map((lens) => convertShowReferencesLens(client, lens));
+                },
+                resolveCodeLens: async (lens, token, next) => {
+                    const resolved = await next(lens, token);
+                    return resolved && convertShowReferencesLens(client, resolved);
+                },
                 didOpen: async (document, next) => {
                     if (isPathAllowed(document.uri.fsPath)) {
                         await next(document);
@@ -389,7 +422,8 @@ export class LanguageServer {
             },
         };
 
-        this.client = new LanguageClient('mago', 'Mago Language Server', serverOptions, clientOptions);
+        const client = new LanguageClient('mago', 'Mago Language Server', serverOptions, clientOptions);
+        this.client = client;
 
         this.starting = true;
         this.statusBar.update(ServerStatus.Initializing, 'starting');

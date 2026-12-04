@@ -152,15 +152,15 @@ jobs:
         run: |
           git clone https://github.com/carthage-software/mago.git .
           git checkout ${{ env.VERSION }}
-          git fetch origin feat/language-server
+          git fetch origin next-server
 
-          if git merge --no-edit origin/feat/language-server; then
+          if git merge --no-edit origin/next-server; then
             exit 0
           fi
 
-          # The language-server branch is cut from an older release, so its `[workspace.dependencies]`
-          # table pins every mago crate to that older version and conflicts with the release tag on
-          # every single line. Nothing else is expected to conflict — bail out loudly if it does.
+          # The language-server branch is cut from an older release, so every mago crate version in
+          # `Cargo.toml` conflicts with the release tag. Nothing else is expected to conflict — bail
+          # out loudly if it does.
           CONFLICTS=$(git diff --name-only --diff-filter=U | grep -vx -e 'Cargo.toml' -e 'Cargo.lock' || true)
           if [[ -n "$CONFLICTS" ]]; then
             echo "::error::Unexpected merge conflicts, resolve them upstream or add a patch:"
@@ -169,53 +169,31 @@ jobs:
           fi
 
           # Cargo.lock is generated: keep the release tag's copy and let the (unlocked) build add
-          # the branch-only crates and refresh the versions it pins.
+          # the branch-only crates.
           if git diff --name-only --diff-filter=U | grep -qx 'Cargo.lock'; then
             git checkout --ours Cargo.lock
             git add Cargo.lock
           fi
 
-          # Keep the release tag's side of every conflicting hunk (the crate versions have to match
-          # `workspace.package.version`), then re-add the entries that only the branch has — today
-          # that is `mago-server` — rewritten to the release version.
-          git show :1:Cargo.toml > /tmp/cargo-base.toml
-          git show :2:Cargo.toml > /tmp/cargo-ours.toml
-          git show :3:Cargo.toml > /tmp/cargo-theirs.toml
-          git merge-file --ours -p /tmp/cargo-ours.toml /tmp/cargo-base.toml /tmp/cargo-theirs.toml > Cargo.toml
-
-          grep -E '^mago-[a-z0-9-]+ = \{ path = "crates/' /tmp/cargo-theirs.toml > /tmp/branch-deps.txt || true
-          while read -r line; do
-            name=${line%% *}
-            if grep -q "^${name} = { path = " Cargo.toml; then
-              continue
+          # Rewrite the mago versions in the merge base and the branch to the release version, then
+          # redo the three-way merge. The version noise disappears, so the branch's own additions
+          # merge in normally and any conflict left over is a real one.
+          if git diff --name-only --diff-filter=U | grep -qx 'Cargo.toml'; then
+            git show :2:Cargo.toml > /tmp/cargo-ours.toml
+            for stage in 1 3; do
+              git show ":${stage}:Cargo.toml" | sed -E \
+                -e "s|^((package\.)?version = )\"[^\"]*\"|\1\"${VERSION}\"|" \
+                -e "s|^(mago-[a-z0-9-]+ = \{ path = \"crates/[^\"]*\", version = )\"[^\"]*\"|\1\"${VERSION}\"|" \
+                > "/tmp/cargo-${stage}.toml"
+            done
+            if ! git merge-file -p /tmp/cargo-ours.toml /tmp/cargo-1.toml /tmp/cargo-3.toml > Cargo.toml; then
+              echo "::error::Cargo.toml has conflicts beyond crate versions:"
+              sed -n '/^<<<<<<< /,/^>>>>>>> /p' Cargo.toml
+              exit 1
             fi
-            entry=$(printf '%s\n' "$line" | sed -E "s/version = \"[^\"]*\"/version = \"${VERSION}\"/")
-            awk -v entry="$entry" '/^\[workspace\.dependencies\]$/ { print; print entry; next } { print }' \
-              Cargo.toml > /tmp/cargo-merged.toml
-            mv /tmp/cargo-merged.toml Cargo.toml
-            echo "Re-added branch-only workspace dependency: ${entry}"
-          done < /tmp/branch-deps.txt
+            git add Cargo.toml
+          fi
 
-          # The same hunk resolution also drops the branch's additions to the root crate's own
-          # `[dependencies]` (tokio, tower-lsp-server, ...), which the in-tree `src/language_server`
-          # module needs. Re-add any that are missing; their `[workspace.dependencies]` entries
-          # already exist, so a name that does not resolve fails the build loudly.
-          root_deps() {
-            awk '/^\[dependencies\]$/ { f=1; next } /^\[/ { f=0 } f && /^[a-z0-9_-]+ = / { print }' "$1"
-          }
-          root_deps /tmp/cargo-theirs.toml > /tmp/branch-root-deps.txt
-          while read -r line; do
-            name=${line%% *}
-            if root_deps Cargo.toml | grep -q "^${name} = "; then
-              continue
-            fi
-            awk -v entry="$line" '/^\[dependencies\]$/ { print; print entry; next } { print }' \
-              Cargo.toml > /tmp/cargo-merged.toml
-            mv /tmp/cargo-merged.toml Cargo.toml
-            echo "Re-added branch-only root dependency: ${line}"
-          done < /tmp/branch-root-deps.txt
-
-          git add Cargo.toml
           git commit --no-edit
 
       - name: Apply patches from this repo
@@ -224,7 +202,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/${{ github.repository }}/contents/patches?ref=${{ github.sha }}" \
-            --jq '.[] | .name + "\t" + .download_url' |
+            --jq '.[] | select(.name | endswith(".patch")) | .name + "\t" + .download_url' |
           while IFS=$'\t' read -r name url; do
             echo "Applying $name"
             curl -sSfL -H "Authorization: Bearer $GH_TOKEN" "$url" | git apply
@@ -256,8 +234,8 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          # No --locked: the merged Cargo.lock still carries the language-server branch's older
-          # version for the crates it adds, so cargo has to refresh those workspace entries.
+          # No --locked: the merged Cargo.lock is the release tag's copy, so cargo has to add the
+          # crates that only the language-server branch depends on.
           $BUILD_CMD build \
             --release \
             --target ${{ matrix.job.target }}
@@ -321,7 +299,7 @@ jobs:
         run: |
           # Quoted heredoc: the notes are full of backticks, so nothing in here may be expanded.
           cat > notes.md <<'EOF'
-          Mago `__VERSION__` merged with https://github.com/carthage-software/mago/pull/1926.
+          Mago `__VERSION__` merged with the [`next-server`](https://github.com/carthage-software/mago/tree/next-server) branch.
 
           > **Stability notice:** The Mago language server is a work in progress. The set of advertised capabilities, the wire behavior, the flags, and even the existence of this subcommand can change or disappear without notice. There are no compatibility guarantees until mago 2.0. If you need a stable editor integration, wait for that release.
 
