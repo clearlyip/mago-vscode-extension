@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-04
+
 ### Fixed
 
 - Clicking a reference-count code lens now opens the references view: the server's `editor.action.showReferences` arguments are converted to VS Code types.
